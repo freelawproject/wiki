@@ -56,6 +56,13 @@ class PageForm(forms.ModelForm):
             "editability",
             "change_message",
         ]
+        help_texts = {
+            "data_source_ttl": (
+                f"How long to cache the response, from {MIN_TTL} to "
+                f"{MAX_TTL:,} seconds. Stale data is served for up to 3× "
+                "this value if the API is down."
+            ),
+        }
         widgets = {
             "title": forms.TextInput(
                 attrs={
