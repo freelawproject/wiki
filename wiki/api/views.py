@@ -130,7 +130,9 @@ def page_list(request):
 @bearer_auth
 def preview(request):
     """Render page source to HTML as the page view would, without saving
-    anything: the API's counterpart of the editor's Preview tab.
+    anything: the API's counterpart of the editor's Preview tab. The source
+    is normalized as saving it would be (see ``Page.normalize_content``), so
+    a preview shows what the page will look like once saved.
 
     The JSON body has the Markdown ``content`` and, optionally, the
     ``data_source_url`` to fill its placeholders from, fetched fresh rather
@@ -147,6 +149,7 @@ def preview(request):
         url = _data_source_url(body)
     except BadRequest as e:
         return _error(400, "invalid_request", str(e))
+    content = Page.normalize_content(content)
     html = render_markdown(
         content_with_data(content, url, cached=False), viewer=request.user
     )

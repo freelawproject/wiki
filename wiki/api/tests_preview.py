@@ -1,6 +1,8 @@
 """Tests for previewing page source through the JSON API."""
 
 import pytest
+from django.core.cache import cache
+from django.test import override_settings
 from django.urls import reverse
 
 from wiki.api import auth
@@ -67,6 +69,17 @@ class TestPreview:
         assert "Open: 42" in r.json()["html"]
         assert fetched == [url]
 
+    def test_normalizes_as_saving_would(self, client, member, page, settings):
+        # Saving turns a pasted page URL into a wiki link, which renders with
+        # the page's title, so the preview does too.
+        settings.BASE_URL = "https://wiki.free.law"
+        url = f"{settings.BASE_URL}{page.get_absolute_url()}"
+        r = preview(client, {"content": f"Start at {url}."})
+        assert r.status_code == 200, r.json()
+        html = r.json()["html"]
+        assert ">Getting Started</a>" in html
+        assert url not in html
+
     def test_renders_as_the_caller(
         self, client, owner_user, private_page, member, tokens, other_user
     ):
@@ -112,3 +125,29 @@ class TestPreview:
 
     def test_only_accepts_post(self, client, db):
         assert client.get(reverse("api_preview")).status_code == 405
+
+
+class TestPreviewRateLimits:
+    @pytest.fixture(autouse=True)
+    def _clear_cache(self, db):
+        cache.clear()
+        yield
+        cache.clear()
+
+    @override_settings(RATELIMIT_ENABLE=True)
+    def test_previews_skip_the_sitewide_cap(self, client, member):
+        # Every MCP user previews from the MCP server's address, so the
+        # sitewide per-address cap (10 a minute) mustn't apply.
+        for _ in range(15):
+            assert preview(client, {"content": "x"}).status_code == 200
+
+    @override_settings(RATELIMIT_ENABLE=True)
+    def test_previews_share_the_accounts_write_budget(
+        self, client, member, tokens, user
+    ):
+        tokens["m2"] = user.email
+        for n in range(30):
+            token = "m" if n % 2 else "m2"
+            assert preview(client, {"content": "x"}, token).status_code == 200
+        r = preview(client, {"content": "x"}, "m2")
+        assert (r.status_code, r.json()["error"]) == (429, "ratelimited")
