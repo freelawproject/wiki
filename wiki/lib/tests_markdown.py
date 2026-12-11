@@ -1093,6 +1093,16 @@ class TestConvertTabHeadings:
         )
         assert _convert_tab_headings(md) == md
 
+    def test_body_shallower_than_markers_stays_in_item(self):
+        """Body lines needn't line up with the markers: shallower than
+        the markers but still inside the list item is fine."""
+        md = (
+            "1. Item\n\n"
+            "     {% tabs %}\n     # One\n    Body.\n     {% endtabs %}\n\n"
+            "2. Next"
+        )
+        assert "     {% tab One %}" in _convert_tab_headings(md)
+
     def test_tab_and_space_indentation_equivalent(self):
         """Unsaved content (proposal review) can still hold tabs: a tab
         and four spaces are the same indentation."""

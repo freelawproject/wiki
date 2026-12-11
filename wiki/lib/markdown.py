@@ -975,16 +975,17 @@ def _is_list_item(line):
     return rest[:1] in (" ", "\t") and bool(rest.strip())
 
 
-def _in_list_item(lines, fenced, idx):
-    """Whether the 4+-column-indented line at ``idx`` is list item content.
+def _list_item_column(lines, fenced, idx):
+    """Marker column of the list item whose content holds line ``idx``.
 
-    Walks back to the list item containing the line, passing over the
-    item's own continuation paragraphs, each of which must be indented
-    deeper than the one before it. The line is the item's content only if
-    it is indented less than 8 columns past the item's marker; any deeper
-    is an indented code block inside the item. Reaching a top-level
-    paragraph, a heading, or the top of the document instead means the
-    line is an indented code block outside any list.
+    For a line indented 4+ columns. Walks back to the list item
+    containing the line, passing over the item's own continuation
+    paragraphs, each of which must be indented deeper than the one before
+    it. The line is the item's content only if it is indented less than 8
+    columns past the item's marker; any deeper is an indented code block
+    inside the item. Returns None for that, and when the walk reaches a
+    top-level paragraph, a heading, or the top of the document instead —
+    the line is then an indented code block outside any list.
     """
     width = _indent_width(lines[idx])
     bound = width
@@ -996,22 +997,25 @@ def _in_list_item(lines, fenced, idx):
         if line_width >= bound:
             continue
         if _is_list_item(line):
-            return width < line_width + 8
+            return line_width if width < line_width + 8 else None
         if line_width == 0:
-            return False
+            return None
         bound = line_width
-    return False
+    return None
 
 
-def _stays_indented(lines, fenced, start, end, width):
+def _stays_in_item(lines, fenced, start, end, item_column):
     """Whether every non-blank line strictly between start and end is
-    indented at least ``width`` columns (fenced lines aside).
+    indented past ``item_column`` (fenced lines aside).
 
-    A shallower line — the next list item, an outdented paragraph — means
-    the group has left the list item it opened in.
+    A line at or left of the item's marker — the next list item, an
+    outdented paragraph — means the group has left the list item it
+    opened in. Body lines need not line up with the markers.
     """
     return all(
-        fenced[j] or not lines[j].strip() or _indent_width(lines[j]) >= width
+        fenced[j]
+        or not lines[j].strip()
+        or _indent_width(lines[j]) > item_column
         for j in range(start + 1, end)
     )
 
@@ -1030,7 +1034,7 @@ def _closed_tabs_ranges(lines):
     top-level region (marker indented up to 3 columns), or the marker's
     indentation for a region nested in a list item. A region indented
     4+ columns is converted only when it is list item content (see
-    _in_list_item) and stays within that item from marker to marker;
+    _list_item_column) and stays within that item from marker to marker;
     otherwise it is an indented code block — literal text, such as a
     syntax example — or would make the tab panels straddle the list's
     closing tags, and is skipped.
@@ -1056,10 +1060,11 @@ def _closed_tabs_ranges(lines):
             if _indent_width(line) < 4:
                 ranges.append((start, i, 0))
             continue
-        if (
-            _indent_width(line) == width
-            and _in_list_item(lines, fenced, start)
-            and _stays_indented(lines, fenced, start, i, width)
+        if _indent_width(line) != width:
+            continue
+        item_column = _list_item_column(lines, fenced, start)
+        if item_column is not None and _stays_in_item(
+            lines, fenced, start, i, item_column
         ):
             ranges.append((start, i, width))
     return ranges
