@@ -366,6 +366,10 @@ fences. A few details:
 - The content must start with a `#` heading. A group with content
   before the first heading (or no headings at all) is left
   unconverted so you can spot the mistake.
+- **Tabs work inside lists.** Indent the whole group — markers,
+  headings, and content — to line up with the list item's text,
+  just as you would for a second paragraph in that item. The list
+  keeps its numbering after the tabs.
 
 ### Collapsible sections
 
