@@ -17,7 +17,7 @@ from django.urls import Resolver404, resolve
 
 from wiki.directories.models import Directory, DirectoryRedirect
 from wiki.lib.inheritance import resolve_effective_value
-from wiki.lib.markdown_source import fence_scan
+from wiki.lib.markdown_source import TAB_WIDTH, fence_scan
 
 # ── Alert types (GitHub-style) ───────────────────────────────────────
 _ALERT_TITLES = {
@@ -85,6 +85,12 @@ _TAB_MARKER_HTML_RE = re.compile(
 _TABS_BOUNDARY_RE = re.compile(
     r"^\s*\{%\s*(end)?tabs\s*%\}\s*$", re.IGNORECASE
 )
+
+# Leading whitespace of a line (always matches, possibly empty)
+_LEADING_WS_RE = re.compile(r"[ \t]*")
+
+# A list item's first line: bullet or ordered marker, then whitespace
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
 
 # An ATX H1 line: exactly one #, required space, optional closing hashes
 _TAB_HEADING_RE = re.compile(
@@ -774,7 +780,7 @@ def qualify_bare_links(content, target_slug, qualified_path):
 
 _FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+_HEADING_RE = re.compile(r"^[ \t]*#{1,6}\s+", re.MULTILINE)
 _IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 # Asterisk emphasis is stripped anywhere, but underscore emphasis only at word
@@ -790,7 +796,8 @@ _ALERT_MARKER_STRIP_RE = re.compile(
 )
 _BUTTON_SUFFIX_STRIP_RE = re.compile(r"\{button(?:-(outline|danger))?\}")
 _TABS_MARKER_STRIP_RE = re.compile(
-    r"^\{%\s*(?:end)?tabs\s*%\}\s*$", re.MULTILINE | re.IGNORECASE
+    r"^[ \t]*\{%[ \t]*(?:end)?tabs[ \t]*%\}[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
 )
 _UL_RE = re.compile(r"^[\s]*[-*+]\s+", re.MULTILINE)
 _OL_RE = re.compile(r"^[\s]*\d+\.\s+", re.MULTILINE)
@@ -949,17 +956,54 @@ def _convert_button_links(html):
     return _BUTTON_LINK_RE.sub(replace_button, html)
 
 
+def _indent_width(line):
+    """Columns of leading whitespace, counting tabs the way markdown2 does."""
+    return len(_LEADING_WS_RE.match(line).group(0).expandtabs(TAB_WIDTH))
+
+
+def _in_list_item(lines, fenced, idx):
+    """Whether the indented line at ``idx`` sits inside a list item.
+
+    Walks back to the nearest earlier non-blank, unfenced line indented
+    less than line ``idx``: the line belongs to a list item only if that
+    one is a list item. Anything else (a paragraph, a heading, the top of
+    the document) means 4+ columns of indentation make an indented code
+    block.
+    """
+    width = _indent_width(lines[idx])
+    for j in range(idx - 1, -1, -1):
+        line = lines[j]
+        if fenced[j] or not line.strip():
+            continue
+        if _indent_width(line) < width:
+            return bool(_LIST_ITEM_RE.match(line))
+    return False
+
+
 def _closed_tabs_ranges(lines):
-    """Return (start, end) line-index pairs of closed {% tabs %} regions.
+    """Return (start, end, indent) for each convertible {% tabs %} region.
 
     Fence-aware: markers inside code fences don't count. Only regions
-    with a matching ``{% endtabs %}`` are returned — an unclosed opening
-    marker yields no range, so headings after it are left alone rather
-    than silently consumed for the rest of the document.
+    with a matching ``{% endtabs %}`` at the same indentation (any 0–3
+    columns counting as the same, as for headings) are returned. An
+    unclosed opening marker yields no range, so headings after it are
+    left alone rather than silently consumed for the rest of the
+    document; and an ``{% endtabs %}`` outdented out of a list item
+    can't pair with a ``{% tabs %}`` inside it, which would make the tab
+    panels straddle the list's closing tags.
+
+    ``indent`` is the prefix tab headings are matched after: empty for a
+    top-level region (marker indented up to 3 columns, headings matched
+    as usual), or the marker's own leading whitespace for a region
+    nested in a list item. A region indented 4+ columns outside a list
+    item is an indented code block — literal text, such as a syntax
+    example — and is skipped.
     """
+    scanned = list(fence_scan(lines))
+    fenced = [in_fence for _, _, in_fence in scanned]
     ranges = []
     open_idx = None
-    for i, line, in_fence in fence_scan(lines):
+    for i, line, in_fence in scanned:
         if in_fence:
             continue
         boundary = _TABS_BOUNDARY_RE.match(line)
@@ -967,9 +1011,19 @@ def _closed_tabs_ranges(lines):
             continue
         if boundary.group(1) is None:
             open_idx = i
-        elif open_idx is not None:
-            ranges.append((open_idx, i))
-            open_idx = None
+            continue
+        if open_idx is None:
+            continue
+        start, open_idx = open_idx, None
+        if _indent_width(lines[start]) < 4:
+            if _indent_width(line) < 4:
+                ranges.append((start, i, ""))
+            continue
+        indent = _LEADING_WS_RE.match(lines[start]).group(0)
+        if _LEADING_WS_RE.match(line).group(0) != indent:
+            continue
+        if _in_list_item(lines, fenced, start):
+            ranges.append((start, i, indent))
     return ranges
 
 
@@ -986,7 +1040,10 @@ def _convert_tab_headings(content):
     stop _TABS_RE from matching.
 
     Only properly closed regions are rewritten (see _closed_tabs_ranges),
-    and H1s inside code fences are left alone.
+    and H1s inside code fences are left alone. In a region nested in a
+    list item, headings are matched after the ``{% tabs %}`` line's
+    indentation. Markers keep their heading's indentation, so a group
+    stays in the list item it was written in.
     """
     if "{%" not in content:
         return content
@@ -995,19 +1052,30 @@ def _convert_tab_headings(content):
     ranges = _closed_tabs_ranges(lines)
     if not ranges:
         return content
-    boundary_lines = {i for pair in ranges for i in pair}
+    boundary_lines = {i for start, end, _ in ranges for i in (start, end)}
 
     out = []
     for i, line, in_fence in fence_scan(lines):
         if i in boundary_lines:
             out.extend(["", line, ""])
             continue
-        if not in_fence and any(start < i < end for start, end in ranges):
-            heading = _TAB_HEADING_RE.match(line)
-            if heading:
-                out.extend(["", f"{{% tab {heading.group('name')} %}}", ""])
-                continue
-        out.append(line)
+        region = next((r for r in ranges if r[0] < i < r[1]), None)
+        if in_fence or region is None:
+            out.append(line)
+            continue
+        indent = region[2]
+        heading = (
+            _TAB_HEADING_RE.match(line[len(indent) :])
+            if line.startswith(indent)
+            else None
+        )
+        if not heading:
+            out.append(line)
+            continue
+        # Keep the heading's own indentation so the marker stays in
+        # whatever block (a list item, say) the heading was in.
+        lead = _LEADING_WS_RE.match(line).group(0)
+        out.extend(["", f"{lead}{{% tab {heading.group('name')} %}}", ""])
     return "\n".join(out)
 
 

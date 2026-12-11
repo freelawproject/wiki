@@ -936,6 +936,19 @@ class TestStripMarkdownButtons:
         assert "{button-danger}" not in result
 
 
+class TestStripMarkdownTabs:
+    def test_strips_top_level_tabs(self):
+        result = strip_markdown("{% tabs %}\n# Mac\nUse brew.\n{% endtabs %}")
+        assert result == "Mac Use brew."
+
+    def test_strips_tabs_indented_in_list(self):
+        result = strip_markdown(
+            "1. First\n\n    {% tabs %}\n    # macOS\n    Use brew.\n"
+            "    {% endtabs %}\n\n2. Second"
+        )
+        assert result == "First macOS Use brew. Second"
+
+
 class TestConvertTabHeadings:
     """H1 lines inside {% tabs %} regions become {% tab %} markers."""
 
@@ -1005,6 +1018,46 @@ class TestConvertTabHeadings:
         out = _convert_tab_headings(md)
         assert "{% tab One %}" in out
         assert out.rstrip().endswith("# After")
+
+    def test_indented_region_keeps_indent(self):
+        """A group indented under a list item: headings match relative
+        to the {% tabs %} line, and markers keep its indentation so they
+        stay inside the list item."""
+        md = "1. Item\n\n    {% tabs %}\n    # One\n    Body.\n    {% endtabs %}"
+        out = _convert_tab_headings(md)
+        assert "    {% tab One %}" in out
+        assert "# One" not in out
+
+    def test_slightly_indented_marker_with_flush_headings(self):
+        """Up to 3 columns of indentation is still top level, for the
+        markers as for the headings — they needn't line up."""
+        md = "  {% tabs %}\n# One\nBody.\n{% endtabs %}"
+        assert "{% tab One %}" in _convert_tab_headings(md)
+
+    def test_indented_code_block_untouched(self):
+        """4+ columns outside a list item is an indented code block,
+        e.g. a syntax example, and must stay literal."""
+        md = "Example:\n\n    {% tabs %}\n    # One\n    Body.\n    {% endtabs %}"
+        assert _convert_tab_headings(md) == md
+
+    def test_outdented_endtabs_does_not_pair(self):
+        """An {% endtabs %} outdented out of the list item must not close
+        a {% tabs %} inside it."""
+        md = "1. Item\n\n    {% tabs %}\n    # One\n    Body.\n{% endtabs %}"
+        assert _convert_tab_headings(md) == md
+
+    def test_indented_fence_comment_untouched(self):
+        md = (
+            "   {% tabs %}\n"
+            "   # One\n"
+            "   ```bash\n"
+            "   # comment\n"
+            "   ```\n"
+            "   {% endtabs %}"
+        )
+        out = _convert_tab_headings(md)
+        assert "   {% tab One %}" in out
+        assert "   # comment" in out
 
 
 class TestConvertTabs:
@@ -1127,6 +1180,45 @@ class TestContentTabsEndToEnd:
         assert "Real Section" in html.toc_html
         assert "TabName" not in html.toc_html
         assert "<h1" not in html
+
+    def test_tabs_inside_numbered_list(self):
+        """An indented group renders inside its list item without
+        breaking the list's numbering."""
+        md = (
+            "1. First\n"
+            "2. Second\n\n"
+            "    {% tabs %}\n"
+            "    # macOS\n"
+            "    Use brew.\n\n"
+            "    # Linux\n"
+            "    Use apt.\n"
+            "    {% endtabs %}\n\n"
+            "3. Third\n"
+        )
+        html = render_markdown(md)
+        assert html.count("<ol>") == 1
+        assert html.count("<li>") == 3
+        assert 'data-label="macOS"' in html
+        assert 'data-label="Linux"' in html
+        assert "<h1" not in html
+        assert "{%" not in html
+        tabs_at = html.index('<div class="content-tabs">')
+        assert html.index("Second") < tabs_at < html.index("Third")
+        assert html.rindex("</div>", 0, html.index("Third")) < html.index(
+            "</li>", tabs_at
+        )
+
+    def test_indented_code_block_example_stays_literal(self):
+        md = "Example:\n\n    {% tabs %}\n    # One\n    Body.\n    {% endtabs %}\n"
+        html = render_markdown(md)
+        assert "<pre><code>{% tabs %}\n# One\nBody.\n{% endtabs %}" in html
+        assert "content-tabs" not in html
+
+    def test_outdented_endtabs_in_list_keeps_html_balanced(self):
+        md = "1. Item\n\n    {% tabs %}\n    # One\n    Body.\n{% endtabs %}\n"
+        html = render_markdown(md)
+        assert "content-tabs" not in html
+        assert html.count("<div") == html.count("</div>")
 
     def test_h2_inside_tab_body_renders(self):
         md = "{% tabs %}\n\n# One\n\n## Inside\n\nBody.\n\n{% endtabs %}\n"
