@@ -89,9 +89,6 @@ _TABS_BOUNDARY_RE = re.compile(
 # Leading whitespace of a line (always matches, possibly empty)
 _LEADING_WS_RE = re.compile(r"[ \t]*")
 
-# A list item's first line: bullet or ordered marker, then whitespace
-_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
-
 # An ATX H1 line: exactly one #, required space, optional closing hashes
 _TAB_HEADING_RE = re.compile(
     r"^ {0,3}#[ \t]+(?P<name>.+?)(?:[ \t]+#+)?[ \t]*$"
@@ -796,7 +793,7 @@ _ALERT_MARKER_STRIP_RE = re.compile(
 )
 _BUTTON_SUFFIX_STRIP_RE = re.compile(r"\{button(?:-(outline|danger))?\}")
 _TABS_MARKER_STRIP_RE = re.compile(
-    r"^[ \t]*\{%[ \t]*(?:end)?tabs[ \t]*%\}[ \t]*$",
+    r"^[ \t]*\{%[ \t]*(?:end)?tabs[ \t]*%\}[ \t\r]*$",
     re.MULTILINE | re.IGNORECASE,
 )
 _UL_RE = re.compile(r"^[\s]*[-*+]\s+", re.MULTILINE)
@@ -961,43 +958,82 @@ def _indent_width(line):
     return len(_LEADING_WS_RE.match(line).group(0).expandtabs(TAB_WIDTH))
 
 
-def _in_list_item(lines, fenced, idx):
-    """Whether the indented line at ``idx`` sits inside a list item.
+def _is_list_item(line):
+    """Whether ``line`` starts a list item (``-``/``*``/``+`` or ``1.``).
 
-    Walks back to the nearest earlier non-blank, unfenced line indented
-    less than line ``idx``: the line belongs to a list item only if that
-    one is a list item. Anything else (a paragraph, a heading, the top of
-    the document) means 4+ columns of indentation make an indented code
-    block.
+    Plain string checks rather than a regex: a ``\\d+`` scan over
+    user-controlled lines is flagged as polynomial ReDoS (CodeQL).
+    """
+    text = line.lstrip(" \t")
+    if text[:1] in ("-", "*", "+"):
+        rest = text[1:]
+    else:
+        digits = len(text) - len(text.lstrip("0123456789"))
+        if not digits or text[digits : digits + 1] != ".":
+            return False
+        rest = text[digits + 1 :]
+    return rest[:1] in (" ", "\t") and bool(rest.strip())
+
+
+def _in_list_item(lines, fenced, idx):
+    """Whether the 4+-column-indented line at ``idx`` is list item content.
+
+    Walks back to the list item containing the line, passing over the
+    item's own continuation paragraphs, each of which must be indented
+    deeper than the one before it. The line is the item's content only if
+    it is indented less than 8 columns past the item's marker; any deeper
+    is an indented code block inside the item. Reaching a top-level
+    paragraph, a heading, or the top of the document instead means the
+    line is an indented code block outside any list.
     """
     width = _indent_width(lines[idx])
+    bound = width
     for j in range(idx - 1, -1, -1):
         line = lines[j]
         if fenced[j] or not line.strip():
             continue
-        if _indent_width(line) < width:
-            return bool(_LIST_ITEM_RE.match(line))
+        line_width = _indent_width(line)
+        if line_width >= bound:
+            continue
+        if _is_list_item(line):
+            return width < line_width + 8
+        if line_width == 0:
+            return False
+        bound = line_width
     return False
 
 
+def _stays_indented(lines, fenced, start, end, width):
+    """Whether every non-blank line strictly between start and end is
+    indented at least ``width`` columns (fenced lines aside).
+
+    A shallower line — the next list item, an outdented paragraph — means
+    the group has left the list item it opened in.
+    """
+    return all(
+        fenced[j] or not lines[j].strip() or _indent_width(lines[j]) >= width
+        for j in range(start + 1, end)
+    )
+
+
 def _closed_tabs_ranges(lines):
-    """Return (start, end, indent) for each convertible {% tabs %} region.
+    """Return (start, end, base) for each convertible {% tabs %} region.
 
     Fence-aware: markers inside code fences don't count. Only regions
     with a matching ``{% endtabs %}`` at the same indentation (any 0–3
     columns counting as the same, as for headings) are returned. An
     unclosed opening marker yields no range, so headings after it are
     left alone rather than silently consumed for the rest of the
-    document; and an ``{% endtabs %}`` outdented out of a list item
-    can't pair with a ``{% tabs %}`` inside it, which would make the tab
-    panels straddle the list's closing tags.
+    document.
 
-    ``indent`` is the prefix tab headings are matched after: empty for a
-    top-level region (marker indented up to 3 columns, headings matched
-    as usual), or the marker's own leading whitespace for a region
-    nested in a list item. A region indented 4+ columns outside a list
-    item is an indented code block — literal text, such as a syntax
-    example — and is skipped.
+    ``base`` is the column tab headings are matched from: 0 for a
+    top-level region (marker indented up to 3 columns), or the marker's
+    indentation for a region nested in a list item. A region indented
+    4+ columns is converted only when it is list item content (see
+    _in_list_item) and stays within that item from marker to marker;
+    otherwise it is an indented code block — literal text, such as a
+    syntax example — or would make the tab panels straddle the list's
+    closing tags, and is skipped.
     """
     scanned = list(fence_scan(lines))
     fenced = [in_fence for _, _, in_fence in scanned]
@@ -1015,15 +1051,17 @@ def _closed_tabs_ranges(lines):
         if open_idx is None:
             continue
         start, open_idx = open_idx, None
-        if _indent_width(lines[start]) < 4:
+        width = _indent_width(lines[start])
+        if width < 4:
             if _indent_width(line) < 4:
-                ranges.append((start, i, ""))
+                ranges.append((start, i, 0))
             continue
-        indent = _LEADING_WS_RE.match(lines[start]).group(0)
-        if _LEADING_WS_RE.match(line).group(0) != indent:
-            continue
-        if _in_list_item(lines, fenced, start):
-            ranges.append((start, i, indent))
+        if (
+            _indent_width(line) == width
+            and _in_list_item(lines, fenced, start)
+            and _stays_indented(lines, fenced, start, i, width)
+        ):
+            ranges.append((start, i, width))
     return ranges
 
 
@@ -1040,10 +1078,10 @@ def _convert_tab_headings(content):
     stop _TABS_RE from matching.
 
     Only properly closed regions are rewritten (see _closed_tabs_ranges),
-    and H1s inside code fences are left alone. In a region nested in a
-    list item, headings are matched after the ``{% tabs %}`` line's
-    indentation. Markers keep their heading's indentation, so a group
-    stays in the list item it was written in.
+    and H1s inside code fences are left alone. A tab heading may be
+    indented up to 3 columns past its region's base column. Markers keep
+    their heading's indentation, so a group stays in the list item it
+    was written in.
     """
     if "{%" not in content:
         return content
@@ -1063,17 +1101,15 @@ def _convert_tab_headings(content):
         if in_fence or region is None:
             out.append(line)
             continue
-        indent = region[2]
+        base = region[2]
         heading = (
-            _TAB_HEADING_RE.match(line[len(indent) :])
-            if line.startswith(indent)
+            _TAB_HEADING_RE.match(line.lstrip(" \t"))
+            if base <= _indent_width(line) < base + 4
             else None
         )
         if not heading:
             out.append(line)
             continue
-        # Keep the heading's own indentation so the marker stays in
-        # whatever block (a list item, say) the heading was in.
         lead = _LEADING_WS_RE.match(line).group(0)
         out.extend(["", f"{lead}{{% tab {heading.group('name')} %}}", ""])
     return "\n".join(out)

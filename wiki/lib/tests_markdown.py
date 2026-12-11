@@ -948,6 +948,12 @@ class TestStripMarkdownTabs:
         )
         assert result == "First macOS Use brew. Second"
 
+    def test_strips_tabs_with_crlf_line_endings(self):
+        result = strip_markdown(
+            "{% tabs %}\r\n# Mac\r\nUse brew.\r\n{% endtabs %}\r\n"
+        )
+        assert result == "Mac Use brew."
+
 
 class TestConvertTabHeadings:
     """H1 lines inside {% tabs %} regions become {% tab %} markers."""
@@ -1058,6 +1064,50 @@ class TestConvertTabHeadings:
         out = _convert_tab_headings(md)
         assert "   {% tab One %}" in out
         assert "   # comment" in out
+
+    def test_group_after_continuation_paragraph(self):
+        """An indented continuation paragraph between the item and the
+        group doesn't hide the list item."""
+        md = (
+            "1. Item\n\n   More detail.\n\n"
+            "    {% tabs %}\n    # One\n    Body.\n    {% endtabs %}"
+        )
+        assert "    {% tab One %}" in _convert_tab_headings(md)
+
+    def test_code_block_inside_list_item_untouched(self):
+        """8 columns under a top-level item is a code block in that item:
+        a syntax example that must stay literal."""
+        md = (
+            "1. Item\n\n"
+            "        {% tabs %}\n        # One\n        Body.\n"
+            "        {% endtabs %}"
+        )
+        assert _convert_tab_headings(md) == md
+
+    def test_group_spanning_list_items_does_not_pair(self):
+        """A group opened in one item can't close in the next: the panels
+        would wrap the </li><li> between them."""
+        md = (
+            "1. A\n\n    {% tabs %}\n    # One\n    Body.\n\n"
+            "2. B\n\n    {% endtabs %}"
+        )
+        assert _convert_tab_headings(md) == md
+
+    def test_tab_and_space_indentation_equivalent(self):
+        """Unsaved content (proposal review) can still hold tabs: a tab
+        and four spaces are the same indentation."""
+        md = "1. Item\n\n    {% tabs %}\n\t# One\n\tBody.\n\t{% endtabs %}"
+        assert "{% tab One %}" in _convert_tab_headings(md)
+
+    def test_long_digit_run_is_fast(self):
+        """Regression guard for CodeQL py/polynomial-redos on the list
+        marker check."""
+        md = (
+            "9" * 20000 + "\n"
+        ) * 50 + "    {% tabs %}\n    # A\n    {% endtabs %}"
+        start = time.monotonic()
+        _convert_tab_headings(md)
+        assert time.monotonic() - start < 1.0
 
 
 class TestConvertTabs:
