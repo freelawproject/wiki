@@ -702,7 +702,13 @@ def page_edit(request, path):
             request.user,
             old_directory=old_directory,
             old_slug=old_slug,
-            grant_access=_collect_grant_access(request.POST),
+            # SECURITY: content-only editors can post these fields too, but
+            # granting access is an administration action. This uses the
+            # rights held before the save, which may move the page out of the
+            # directory they came from.
+            grant_access=_collect_grant_access(request.POST)
+            if can_administer
+            else None,
         )
         release_lock_for_page(page)
         messages.success(request, f'Page "{page.title}" updated.')

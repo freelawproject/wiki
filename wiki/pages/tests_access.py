@@ -336,6 +336,24 @@ class TestMentionGrantRequiresAdminister:
         self._mention(client, private_page, "view")
         assert private_page.permissions.filter(user=other_user).exists()
 
+    def test_grant_survives_moving_out_of_the_administered_directory(
+        self, client, user, other_user, guest, private_directory
+    ):
+        """Rights are judged as of the request: someone who administers the
+        page through its directory can move it out and grant in one save."""
+        page = _page(user, "plans", Page.Visibility.PRIVATE)
+        page.directory = private_directory
+        page.save()
+        DirectoryPermission.objects.create(
+            directory=private_directory, user=guest, permission_type="owner"
+        )
+        client.force_login(guest)
+        # No directory_path: the page moves to the top level.
+        self._mention(client, page, "view")
+        page.refresh_from_db()
+        assert page.directory is None
+        assert page.permissions.filter(user=other_user).exists()
+
     @pytest.mark.parametrize("level", ["edit", "owner"])
     def test_check_reports_whether_requester_can_grant(
         self, client, private_page, other_user, guest, level
