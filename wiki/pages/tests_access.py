@@ -12,7 +12,7 @@ from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
 
-from wiki.directories.models import Directory
+from wiki.directories.models import Directory, DirectoryPermission
 from wiki.pages.models import Page, PagePermission, PageRevision
 from wiki.users.models import AccessTier, AllowedDomain, UserProfile
 
@@ -292,3 +292,229 @@ class TestPageMoveIsOwnerOnly:
         page.refresh_from_db()
         # Content edit is allowed; the reparent is ignored.
         assert page.directory_id == internal.id
+
+
+class TestMentionGrantRequiresAdminister:
+    """grant_access_<username> on the edit form writes PagePermission rows, so
+    it needs the administer right, not just the edit right."""
+
+    def _mention(self, client, page, level):
+        return client.post(
+            reverse("page_edit", kwargs={"path": page.content_path}),
+            {
+                "title": page.title,
+                "content": "Hi @bob",
+                "change_message": "mention",
+                "visibility": Page.Visibility.PRIVATE,
+                "grant_access_bob": level,
+            },
+        )
+
+    def _grant(self, page, user, permission_type):
+        PagePermission.objects.create(
+            page=page, user=user, permission_type=permission_type
+        )
+
+    @pytest.mark.parametrize("level", ["view", "edit"])
+    def test_content_editor_cannot_grant(
+        self, client, private_page, other_user, guest, level
+    ):
+        self._grant(private_page, guest, PagePermission.PermissionType.EDIT)
+        client.force_login(guest)
+        r = self._mention(client, private_page, level)
+        assert r.status_code == 302
+        private_page.refresh_from_db()
+        # The content edit goes through; the grant doesn't.
+        assert private_page.content == "Hi @bob"
+        assert not private_page.permissions.filter(user=other_user).exists()
+
+    def test_owner_grantee_can_grant(
+        self, client, private_page, other_user, guest
+    ):
+        self._grant(private_page, guest, PagePermission.PermissionType.OWNER)
+        client.force_login(guest)
+        self._mention(client, private_page, "view")
+        assert private_page.permissions.filter(user=other_user).exists()
+
+    @pytest.mark.parametrize("level", ["edit", "owner"])
+    def test_check_reports_whether_requester_can_grant(
+        self, client, private_page, other_user, guest, level
+    ):
+        self._grant(private_page, guest, level)
+        client.force_login(guest)
+        r = client.post(
+            reverse("check_page_perms"),
+            json.dumps(
+                {"page_path": private_page.content_path, "usernames": ["bob"]}
+            ),
+            content_type="application/json",
+        )
+        data = r.json()
+        assert data["users_without_access"][0]["username"] == "bob"
+        assert data["can_grant_access"] is (level == "owner")
+
+
+class TestPostedDirectoryIsAuthorized:
+    """The location picker's directory_path is what a page is saved into, so
+    it's what has to be checked, whatever directory the URL names."""
+
+    def _create(self, client, directory_path, url=None, **extra):
+        return client.post(
+            url or reverse("page_create"),
+            {
+                "title": "Planted",
+                "content": "x",
+                "visibility": "inherit",
+                "editability": "inherit",
+                "in_sitemap": "inherit",
+                "in_llms_txt": "inherit",
+                "change_message": "x",
+                "directory_path": directory_path,
+                **extra,
+            },
+        )
+
+    def _move(self, client, page, directory_path, **extra):
+        return client.post(
+            reverse("page_edit", kwargs={"path": page.content_path}),
+            {
+                "title": page.title,
+                "content": "edited",
+                "visibility": "public",
+                "change_message": "x",
+                "directory_path": directory_path,
+                **extra,
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "secret-team",
+            "/secret-team/",
+            " //secret-team// ",
+            "secret-team/new",
+            "/secret-team/new/",
+            "secret-team//new",
+        ],
+    )
+    def test_cannot_create_in_unviewable_directory(
+        self, client, guest, private_directory, path
+    ):
+        client.force_login(guest)
+        assert self._create(client, path).status_code == 404
+        assert not Page.objects.exists()
+        assert Directory.objects.count() == 2
+
+    def test_invalid_form_does_not_leak_unviewable_directory(
+        self, client, guest, private_directory
+    ):
+        client.force_login(guest)
+        r = self._create(client, private_directory.path, title="")
+        assert r.status_code == 404
+
+    @pytest.mark.parametrize("path", ["engineering", "engineering/new"])
+    def test_cannot_create_in_uneditable_directory(
+        self, client, guest, sub_directory, path
+    ):
+        """The picker offers any viewable directory, so this is a mistake a
+        person can make: they get the form back with their work in it."""
+        client.force_login(guest)
+        r = self._create(client, path, content="hours of work")
+        assert r.status_code == 200
+        content = r.content.decode()
+        assert "have permission to create pages in that directory" in content
+        assert "hours of work" in content
+        assert not Page.objects.exists()
+        assert Directory.objects.count() == 2
+
+    def test_editable_url_directory_does_not_vouch_for_posted_one(
+        self, client, guest, sub_directory, private_directory
+    ):
+        DirectoryPermission.objects.create(
+            directory=sub_directory, user=guest, permission_type="edit"
+        )
+        client.force_login(guest)
+        url = reverse(
+            "page_create_in_dir", kwargs={"path": sub_directory.path}
+        )
+        r = self._create(client, private_directory.path, url=url)
+        assert r.status_code == 404
+        assert not Page.objects.exists()
+
+    def test_edit_grant_allows_creating(self, client, guest, sub_directory):
+        DirectoryPermission.objects.create(
+            directory=sub_directory, user=guest, permission_type="edit"
+        )
+        client.force_login(guest)
+        assert self._create(client, "/engineering/").status_code == 302
+        assert Page.objects.get().directory == sub_directory
+
+    def test_anyone_can_create_at_top_level(
+        self, client, guest, root_directory
+    ):
+        client.force_login(guest)
+        assert self._create(client, "brand-new").status_code == 302
+        assert Page.objects.get().directory.path == "brand-new"
+
+    @pytest.mark.parametrize("path", ["secret-team", "/secret-team/"])
+    def test_page_owner_cannot_move_into_unviewable_directory(
+        self, client, guest, private_directory, path
+    ):
+        page = _page(guest, "mine")
+        client.force_login(guest)
+        assert self._move(client, page, path).status_code == 404
+        page.refresh_from_db()
+        assert page.directory is None
+        assert page.content == "x"
+
+    def test_page_owner_needs_administer_on_destination(
+        self, client, guest, sub_directory
+    ):
+        """Same bar as page_move: edit rights there aren't enough."""
+        page = _page(guest, "mine")
+        grant = DirectoryPermission.objects.create(
+            directory=sub_directory, user=guest, permission_type="edit"
+        )
+        client.force_login(guest)
+        r = self._move(client, page, sub_directory.path)
+        assert r.status_code == 200
+        assert "have permission to move pages" in r.content.decode()
+        page.refresh_from_db()
+        assert page.directory is None
+
+        grant.permission_type = "owner"
+        grant.save()
+        r = self._move(client, page, sub_directory.path)
+        assert r.status_code == 302
+        page.refresh_from_db()
+        assert page.directory == sub_directory
+
+    def test_page_owner_can_save_in_place(
+        self, client, guest, private_directory
+    ):
+        """Owning a page in a directory you don't administer (or can't even
+        view) doesn't stop you saving it where it is."""
+        page = _page(guest, "mine")
+        page.directory = private_directory
+        page.save()
+        client.force_login(guest)
+        r = self._move(client, page, private_directory.path)
+        assert r.status_code == 302
+        page.refresh_from_db()
+        assert page.content == "edited"
+        assert page.directory == private_directory
+
+    def test_content_editor_cannot_probe_directories(
+        self, client, guest, user, private_directory
+    ):
+        """A content editor's posted location is ignored, including when an
+        invalid form is rendered again."""
+        page = _page(user, "theirs")
+        PagePermission.objects.create(
+            page=page, user=guest, permission_type="edit"
+        )
+        client.force_login(guest)
+        r = self._move(client, page, private_directory.path, title="")
+        assert r.status_code == 200
+        assert private_directory.title not in r.content.decode()

@@ -50,6 +50,7 @@ from wiki.lib.page_utils import (
 from wiki.lib.path_utils import page_path_conflicts_with_directory
 from wiki.lib.permissions import (
     annotate_access_domains,
+    can_administer_directory,
     can_administer_page,
     can_edit_directory,
     can_edit_page,
@@ -108,6 +109,34 @@ def _build_dir_segments(directory):
     return segments
 
 
+def _posted_directory_path(post_data):
+    """Return the location picker's directory path in canonical form.
+
+    SECURITY: always read ``directory_path`` through here. The directory
+    that gets permission-checked and the one that gets written to are looked
+    up separately, so they must start from the same string: a stray slash
+    ("/secret/") would otherwise miss the lookup that is checked and still
+    resolve to the real directory when the page is saved.
+    """
+    return post_data.get("directory_path", "").strip().strip("/")
+
+
+def _can_place_page_in(user, directory, has_rights):
+    """Check a page's posted destination against ``has_rights``.
+
+    ``directory`` is the closest existing directory to the posted path
+    (see ``_resolve_directory_from_post``): new segments are created inside
+    it, so it's the one whose permissions matter. Anyone signed in may put
+    pages at the top level. Raises Http404 for a directory the user can't
+    view, so that its title and settings never reach the re-rendered form.
+    """
+    if directory is None or not directory.path:
+        return True
+    if not can_view_directory(user, directory):
+        raise Http404
+    return has_rights(user, directory)
+
+
 def _resolve_directory_from_post(post_data):
     """Find the closest existing Directory for a posted directory_path.
 
@@ -116,13 +145,13 @@ def _resolve_directory_from_post(post_data):
     created a new directory segment in the location picker that hasn't
     been persisted yet).  Returns ``None`` only when no ancestor exists.
     """
-    dir_path = post_data.get("directory_path", "").strip()
+    dir_path = _posted_directory_path(post_data)
     if not dir_path:
         return None
     directory = Directory.objects.filter(path=dir_path).first()
     if directory:
         return directory
-    segments = dir_path.strip("/").split("/")
+    segments = dir_path.split("/")
     for i in range(len(segments) - 1, 0, -1):
         ancestor_path = "/".join(segments[:i])
         ancestor = Directory.objects.filter(path=ancestor_path).first()
@@ -141,11 +170,11 @@ def _build_dir_segments_from_post(post_data):
     via ``|safe`` inside a ``<script>`` block; that helper neutralises any
     embedded ``</script>`` sequences, so titles/paths are stored verbatim.
     """
-    dir_path = post_data.get("directory_path", "").strip()
+    dir_path = _posted_directory_path(post_data)
     if not dir_path:
         return []
     title_overrides = _parse_directory_titles(post_data)
-    slugs = dir_path.strip("/").split("/")
+    slugs = dir_path.split("/")
     segments = []
     current_path = ""
     for slug in slugs:
@@ -512,23 +541,33 @@ def page_create(request, path=""):
 
     # On POST, resolve the directory from the location picker so that
     # "inherit" is a valid choice when the user selected a directory.
+    form_directory = directory
+    can_place = True
     if request.method == "POST":
-        form_directory = (
-            _resolve_directory_from_post(request.POST) or directory
+        # SECURITY: the picker's directory overrides the one in the URL, so
+        # it needs its own check.
+        destination = _resolve_directory_from_post(request.POST)
+        can_place = _can_place_page_in(
+            request.user, destination, can_edit_directory
         )
-    else:
-        form_directory = directory
+        form_directory = destination or directory
 
     form = PageForm(
         request.POST or None,
         directory=form_directory,
         initial={"change_message": "Add new page"},
     )
+    if not can_place:
+        form.add_error(
+            None,
+            "You don't have permission to create pages in that directory. "
+            "Choose a different location.",
+        )
     if request.method == "POST" and form.is_valid():
         page = form.save(commit=False)
 
         # Use directory from location picker if provided
-        dir_path = request.POST.get("directory_path", "").strip()
+        dir_path = _posted_directory_path(request.POST)
         if dir_path:
             title_overrides = _parse_directory_titles(request.POST)
             page.directory = _resolve_or_create_directory(
@@ -612,14 +651,23 @@ def page_edit(request, path):
 
     # On POST, resolve the directory from the location picker so that
     # "inherit" is a valid choice when the user changed directories.
-    if request.method == "POST":
-        form_directory = (
-            _resolve_directory_from_post(request.POST) or page.directory
-        )
-    else:
-        form_directory = page.directory
-
+    # Reparenting can change an inherit-visibility page's effective
+    # visibility, so it's an administration action: a content-only editor's
+    # posted location is ignored throughout.
     can_administer = can_administer_page(request.user, page)
+    form_directory = page.directory
+    can_place = True
+    if request.method == "POST" and can_administer:
+        destination = _resolve_directory_from_post(request.POST)
+        old_path = old_directory.path if old_directory else ""
+        # SECURITY: as in page_move, the destination requires owner-level
+        # rights too. Saving without moving doesn't: a page's owner may not
+        # administer the directory it's in.
+        if _posted_directory_path(request.POST) != old_path:
+            can_place = _can_place_page_in(
+                request.user, destination, can_administer_directory
+            )
+        form_directory = destination or page.directory
     form = PageForm(
         request.POST or None,
         instance=page,
@@ -627,17 +675,20 @@ def page_edit(request, path):
         directory=form_directory,
         can_administer=can_administer,
     )
+    if not can_place:
+        form.add_error(
+            None,
+            "You don't have permission to move pages to that directory. "
+            "Choose a different location.",
+        )
     if request.method != "POST":
         form.initial["change_message"] = ""
     if request.method == "POST" and form.is_valid():
         page = form.save(commit=False)
 
-        # Handle directory change from the location picker. Reparenting can
-        # change an inherit-visibility page's effective visibility, so it's an
-        # administration action: only administrators may move the page, and a
-        # content-only editor's POST leaves page.directory untouched.
+        # Handle directory change from the location picker.
         if can_administer:
-            dir_path = request.POST.get("directory_path", "").strip()
+            dir_path = _posted_directory_path(request.POST)
             if dir_path:
                 title_overrides = _parse_directory_titles(request.POST)
                 page.directory = _resolve_or_create_directory(
@@ -667,7 +718,7 @@ def page_edit(request, path):
             "breadcrumbs": breadcrumbs,
             "dir_segments_json": dump_json_for_script(
                 _build_dir_segments_from_post(request.POST)
-                if request.method == "POST"
+                if request.method == "POST" and can_administer
                 else _build_dir_segments(page.directory)
             ),
             "inherit_meta": getattr(form, "inherit_meta", {}),
@@ -1290,6 +1341,7 @@ def check_page_permissions(request):
     }
     Returns: {
         users_without_access: [{username, display_name}],
+        can_grant_access: whether the requester may give them access,
         restrictive_links: [{path, title, visibility, permissions_url}]
     }
     """
@@ -1359,6 +1411,8 @@ def check_page_permissions(request):
     return JsonResponse(
         {
             "users_without_access": users_without_access,
+            "can_grant_access": page is None
+            or can_administer_page(request.user, page),
             "restrictive_links": restrictive_links,
         }
     )

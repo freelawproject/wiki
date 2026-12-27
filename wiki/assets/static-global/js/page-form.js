@@ -400,6 +400,10 @@
       // Show mentions section
       if (hasUsers) {
         mentionsSection.classList.remove('hidden');
+        // Only the page's administrators can grant access; the server
+        // ignores grants from anyone else.
+        document.getElementById('perm-modal-can-grant').classList.toggle('hidden', !data.can_grant_access);
+        document.getElementById('perm-modal-cannot-grant').classList.toggle('hidden', data.can_grant_access);
         modalUsers.innerHTML = '';
         data.users_without_access.forEach(function(u) {
           var row = document.createElement('div');
@@ -409,11 +413,12 @@
               '<span class="font-medium">' + u.display_name + '</span> ' +
               '<span class="text-gray-400">(@' + u.username + ')</span>' +
             '</div>' +
+            (!data.can_grant_access ? '' :
             '<select class="grant-select input-text text-sm py-1 px-2 w-32" data-username="' + u.username + '">' +
               '<option value="">Don\'t grant</option>' +
               '<option value="view" selected>View</option>' +
               '<option value="edit">Edit</option>' +
-            '</select>';
+            '</select>');
           modalUsers.appendChild(row);
         });
       } else {

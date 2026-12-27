@@ -9,6 +9,7 @@ from django.urls import reverse
 
 from wiki.lib.inheritance import resolve_effective_value
 from wiki.lib.permissions import (
+    can_administer_page,
     can_view_page,
     filter_users_who_can_view_page,
 )
@@ -243,7 +244,8 @@ def process_mentions(
         editor_id: The user who made the edit
         mentioned_usernames: List of username strings (before @)
         grant_access_to: Optional dict mapping {username: "view"|"edit"}
-            for per-user access grants
+            for per-user access grants. Ignored unless the editor may
+            administer the page.
     """
     if not mentioned_usernames:
         return
@@ -254,7 +256,11 @@ def process_mentions(
     page_url = (
         f"{base}{reverse('resolve_path', kwargs={'path': page.content_path})}"
     )
+    # SECURITY: the grants come from the page form, which content-only editors
+    # can post to. Granting access is an administration action.
     grant_map = grant_access_to or {}
+    if grant_map and not can_administer_page(editor, page):
+        grant_map = {}
 
     for uname in mentioned_usernames:
         user = user_by_handle(uname)
