@@ -17,13 +17,7 @@ function setupMentionDropdown(dropdown, opts) {
             if (!results.length) { dropdown.classList.add('hidden'); return; }
             dropdown.innerHTML = '';
             results.forEach(function(r) {
-              var el = document.createElement('div');
-              el.className = 'px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer text-sm flex items-center gap-2';
-              var inner = '';
-              if (r.gravatar_url) inner += '<img src="' + r.gravatar_url + '" class="w-5 h-5 rounded-full" alt="">';
-              inner += '<span>' + r.display_name + '</span>';
-              inner += '<span class="text-gray-400 text-xs">@' + r.username + '</span>';
-              el.innerHTML = inner;
+              var el = createUserOption(r);
               el.dataset.username = r.username;
               el.addEventListener('mousedown', function(e) {
                 e.preventDefault();

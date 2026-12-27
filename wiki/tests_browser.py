@@ -1404,3 +1404,85 @@ class TestMentionGrantModal:
         with browser_page.expect_navigation():
             browser_page.locator("#perm-grant-btn").click()
         assert page.permissions.filter(user=bob).exists() is can_grant
+
+
+@pytest.mark.django_db(transaction=True)
+class TestNamesAndTitlesAreNotParsedAsHtml:
+    """Display names and page titles are other people's text: wherever a
+    script puts them on the page, markup in them shows up literally."""
+
+    NAME = '<i class="injected">Bob</i>'
+    TITLE = '<i class="injected">Budget</i>'
+
+    @pytest.fixture
+    def bob(self, db):
+        u = User.objects.create_user(
+            username="bob@acme.com", email="bob@acme.com"
+        )
+        UserProfile.objects.create(user=u, display_name=self.NAME)
+        return u
+
+    @pytest.fixture
+    def plans(self, browser_user):
+        return WikiPage.objects.create(
+            title="Plans",
+            content="Hi @bob, see #budget-doc",
+            owner=browser_user,
+            visibility=WikiPage.Visibility.INTERNAL,
+        )
+
+    def _open(self, browser_page, live_server, browser_user, name, page):
+        _force_login(browser_page, live_server, browser_user)
+        browser_page.goto(
+            live_server.url + reverse(name, kwargs={"path": page.content_path})
+        )
+
+    def test_permission_modal(
+        self, browser_page, live_server, browser_user, bob, plans
+    ):
+        budget = WikiPage.objects.create(
+            title=self.TITLE,
+            owner=browser_user,
+            visibility=WikiPage.Visibility.PRIVATE,
+        )
+        WikiPage.objects.filter(pk=budget.pk).update(slug="budget-doc")
+        self._open(browser_page, live_server, browser_user, "page_edit", plans)
+        browser_page.locator("#id_change_message").fill("x")
+        browser_page.locator("#page-form button[type=submit]").first.click()
+
+        expect(browser_page.locator("#perm-modal-users")).to_contain_text(
+            self.NAME
+        )
+        expect(browser_page.locator("#perm-modal-links")).to_contain_text(
+            self.TITLE
+        )
+        expect(browser_page.locator(".injected")).to_have_count(0)
+
+    def test_mention_dropdown(
+        self, browser_page, live_server, browser_user, bob, plans
+    ):
+        self._open(browser_page, live_server, browser_user, "page_edit", plans)
+        change_message = browser_page.locator("#id_change_message")
+        change_message.fill("")
+        change_message.press_sequentially("@bo")
+
+        option = browser_page.locator("[data-username=bob]")
+        expect(option).to_contain_text(self.NAME)
+        expect(browser_page.locator(".injected")).to_have_count(0)
+        option.click()
+        expect(change_message).to_have_value("@bob")
+
+    def test_username_autocomplete(
+        self, browser_page, live_server, browser_user, bob, plans
+    ):
+        self._open(
+            browser_page, live_server, browser_user, "page_permissions", plans
+        )
+        username = browser_page.locator("#id_username")
+        username.press_sequentially("bob")
+
+        option = browser_page.locator("#username-dropdown > div")
+        expect(option).to_contain_text(self.NAME)
+        expect(browser_page.locator(".injected")).to_have_count(0)
+        option.click()
+        expect(username).to_have_value("bob")
