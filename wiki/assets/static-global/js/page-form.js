@@ -410,11 +410,11 @@
           row.className = 'flex items-center justify-between gap-2 text-sm';
           row.innerHTML =
             '<div class="flex items-center gap-2">' +
-              '<span class="font-medium">' + u.display_name + '</span> ' +
-              '<span class="text-gray-400">(@' + u.username + ')</span>' +
+              '<span class="font-medium">' + escapeHtml(u.display_name) + '</span> ' +
+              '<span class="text-gray-400">(@' + escapeHtml(u.username) + ')</span>' +
             '</div>' +
             (!data.can_grant_access ? '' :
-            '<select class="grant-select input-text text-sm py-1 px-2 w-32" data-username="' + u.username + '">' +
+            '<select class="grant-select input-text text-sm py-1 px-2 w-32" data-username="' + escapeHtml(u.username) + '">' +
               '<option value="">Don\'t grant</option>' +
               '<option value="view" selected>View</option>' +
               '<option value="edit">Edit</option>' +
@@ -434,10 +434,10 @@
           row.className = 'flex items-center justify-between gap-2 text-sm';
           row.innerHTML =
             '<div class="flex items-center gap-2">' +
-              '<span class="font-medium">' + link.title + '</span> ' +
-              '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200">' + link.visibility + '</span>' +
+              '<span class="font-medium">' + escapeHtml(link.title) + '</span> ' +
+              '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200">' + escapeHtml(link.visibility) + '</span>' +
             '</div>' +
-            '<a href="' + link.permissions_url + '" target="_blank" class="text-primary-600 dark:text-primary-400 hover:underline text-xs">Permissions</a>';
+            '<a href="' + escapeHtml(link.permissions_url) + '" target="_blank" class="text-primary-600 dark:text-primary-400 hover:underline text-xs">Permissions</a>';
           modalLinks.appendChild(row);
         });
       } else {
