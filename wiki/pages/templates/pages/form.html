@@ -21,6 +21,10 @@
         data-inherited-visibility="{{ inherit_meta.visibility.value|default:'' }}">
     {% csrf_token %}
 
+    {% if form.non_field_errors %}
+    <p class="text-red-600 dark:text-red-400 text-sm">{{ form.non_field_errors.0 }}</p>
+    {% endif %}
+
     {% comment %} Location picker — only when the user may set/change the page's
        directory (creation, or editing as an administrator). Reparenting can
        change an inherit-visibility page's effective visibility. {% endcomment %}
@@ -174,8 +178,11 @@
 
       <div id="perm-modal-mentions-section" class="hidden">
         <h4 class="text-sm font-semibold mb-1">Mentioned users without access</h4>
-        <p class="text-sm text-gray-600 dark:text-gray-400 mb-3">
+        <p id="perm-modal-can-grant" class="hidden text-sm text-gray-600 dark:text-gray-400 mb-3">
           Choose what access to grant each user. Users without access won't be notified.
+        </p>
+        <p id="perm-modal-cannot-grant" class="hidden text-sm text-gray-600 dark:text-gray-400 mb-3">
+          These users won't be notified. Ask the page's owner to give them access.
         </p>
         <div id="perm-modal-users" class="space-y-2 mb-4"></div>
       </div>

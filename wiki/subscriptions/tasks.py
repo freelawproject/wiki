@@ -243,7 +243,8 @@ def process_mentions(
         editor_id: The user who made the edit
         mentioned_usernames: List of username strings (before @)
         grant_access_to: Optional dict mapping {username: "view"|"edit"}
-            for per-user access grants
+            for per-user access grants. SECURITY: not checked here;
+            callers pass this only for someone who may administer the page.
     """
     if not mentioned_usernames:
         return

@@ -714,7 +714,8 @@ warning is just for awareness.
 
 The same modal also handles @mention permissions: if you
 mention a user who can't view the page, you can choose to
-grant them View or Edit access right from the modal.
+grant them View or Edit access right from the modal (if you own
+the page; otherwise, ask its owner).
 
 ### The system owner and admins
 
@@ -1152,6 +1153,9 @@ From this modal you can:
 - **Save anyway** — Save without granting access (the user will
   still get a notification email but won't be able to view the
   page)
+
+Only a page's owners can grant access. If you can edit the page but
+don't own it, the modal just lists who won't be notified.
 
 This helps you avoid mentioning someone who can't see what you're
 talking about.

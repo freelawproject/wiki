@@ -18,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from wiki.directories.models import Directory
 from wiki.pages.models import Page as WikiPage
-from wiki.pages.models import PageRevision
+from wiki.pages.models import PagePermission, PageRevision
 from wiki.users.models import UserProfile
 
 
@@ -1355,3 +1355,52 @@ class TestEditorHomeAndEnd:
         browser_page.keyboard.press("End")
         cursor = _editor_cursor(browser_page)
         assert (cursor["line"], cursor["ch"]) == (1, 11)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestMentionGrantModal:
+    """The save-time modal offers grants only to people who can make them."""
+
+    @pytest.mark.parametrize("level", ["edit", "owner"])
+    def test_grant_choices_match_rights(
+        self, browser_page, live_server, browser_user, level
+    ):
+        author = User.objects.create_user(username="author@free.law")
+        bob = User.objects.create_user(
+            username="bob@free.law", email="bob@free.law"
+        )
+        UserProfile.objects.create(user=bob, display_name="Bob")
+        page = WikiPage.objects.create(
+            title="Plans",
+            content="Hi @bob",
+            owner=author,
+            visibility=WikiPage.Visibility.PRIVATE,
+        )
+        PagePermission.objects.create(
+            page=page, user=browser_user, permission_type=level
+        )
+        _force_login(browser_page, live_server, browser_user)
+        browser_page.goto(
+            live_server.url
+            + reverse("page_edit", kwargs={"path": page.content_path})
+        )
+        browser_page.locator("#id_change_message").fill("x")
+        browser_page.locator("#page-form button[type=submit]").first.click()
+
+        expect(browser_page.locator("#perm-modal-users")).to_contain_text(
+            "Bob"
+        )
+        can_grant = level == "owner"
+        expect(browser_page.locator("#perm-modal-can-grant")).to_be_visible(
+            visible=can_grant
+        )
+        expect(browser_page.locator("#perm-modal-cannot-grant")).to_be_visible(
+            visible=not can_grant
+        )
+        expect(browser_page.locator(".grant-select")).to_have_count(
+            int(can_grant)
+        )
+
+        with browser_page.expect_navigation():
+            browser_page.locator("#perm-grant-btn").click()
+        assert page.permissions.filter(user=bob).exists() is can_grant
